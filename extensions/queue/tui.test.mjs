@@ -26,8 +26,8 @@ const dock = (editor, statsLine) => [WORKING, editor, BOTTOM, CWD, stats(statsLi
 // Idle: the status line is gone.
 const idle = (editor, statsLine) => [BOTTOM, editor, BOTTOM, CWD, stats(statsLine)];
 
-async function start(t, replies) {
-  const tui = await startTui(t, { extensions: [GATE, EXT], replies });
+async function start(t, replies, options = {}) {
+  const tui = await startTui(t, { extensions: [GATE, EXT], replies, ...options });
   t.after(() => assert.deepEqual(liveGroup(tui.pid), [])); // runs after the helper's cleanup
   tui.type("go");
   tui.keys("Enter");
@@ -71,7 +71,7 @@ for (const [extensions, fullscreen] of [[[EXT, TODO, OTHER], false], [[OTHER, TO
   });
 }
 
-test("queue section above the editor; Option+Up/Down/X edit rows in Pi's editor and the draft comes back", async (t) => {
+test("queue section above the editor; Option+Up/Down edit rows and the draft comes back", async (t) => {
   const tui = await start(t, [gateCall, "Steered.", "Followed."]);
   const top = [" go", "", "", "", " gate"];
   const statsLine = "↓2 W2 CH0.0% 0.0%/128k (auto)";
@@ -97,22 +97,19 @@ test("queue section above the editor; Option+Up/Down/X edit rows in Pi's editor 
     FULLSCREEN(top, rows(" Steering (1) · next turn", "   first", " Follow-ups (1) · after the run", "   second edited")),
   );
 
-  tui.keys("M-Up", "M-Up", "M-x"); // delete "first"; "second edited" is now in the editor
-  await tui.waitForScreen(FULLSCREEN(top, dock("second edited", statsLine)));
+  tui.keys("M-Up", "M-Up", "M-Down"); // cycle back to "second edited", preserving "first"
+  await tui.waitForScreen(FULLSCREEN(top, [" Steering (1) · next turn", "   first", ...dock("second edited", statsLine)]));
 
-  tui.keys("Enter"); // saved; wait for it, or the release can deliver the row first and Enter submits the draft
+  tui.keys("Enter"); // save the edit and restore the draft before releasing the turn
   await tui.waitForScreen(
-    FULLSCREEN(top, rows(" Follow-ups (1) · after the run", "   second edited")),
+    FULLSCREEN(top, rows(" Steering (1) · next turn", "   first", " Follow-ups (1) · after the run", "   second edited")),
   );
 
   release(tui);
   await tui.waitForEvent("agent_end", 2);
-  await tui.waitForScreen(
-    FULLSCREEN(
-      [...top, " released", "", "", " Steered.", "", "", " second edited", "", "", " Followed."],
-      idle("my draft", "↓7 R15 W23 CH56.5% 0.0%/128k (auto)"),
-    ),
-  );
+  await waitForText(tui, /first[\s\S]*Steered\.[\s\S]*second edited[\s\S]*Followed\./);
+  assert.match(tui.screen(), /my draft/);
+  assert.doesNotMatch(tui.screen(), /Steering \(1\)|Follow-ups \(1\)/);
 });
 
 async function waitForText(tui, pattern) {
@@ -130,12 +127,12 @@ test("Esc aborts the running turn and sends its queued steer without another pro
   assert.doesNotMatch(tui.screen(), /Steering \(1\)/);
 });
 
-test("Esc while editing requeues the edited steer and aborts the current turn", async (t) => {
-  const tui = await start(t, [gateCall, "Steered."]);
+test("Alt+X while editing preserves the edited steer and interrupts instead of deleting", async (t) => {
+  const tui = await start(t, [gateCall, "Steered."], { keybindings: { "app.interrupt": ["alt+x"] } });
   tui.type("original");
   tui.keys("Enter", "M-Up");
   tui.type(" revised");
-  tui.keys("Escape");
+  tui.keys("M-x");
   await tui.waitForEvent("agent_end", 2);
   await waitForText(tui, /original revised[\s\S]*Steered\./);
   assert.doesNotMatch(tui.screen(), /Steering \(1\)/);

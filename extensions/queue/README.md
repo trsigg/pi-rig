@@ -37,10 +37,10 @@ Above the editor and above TODOs and other widgets: "Steering" and "Follow-ups" 
 
 - Up in an empty editor: same as Option+Up.
 - Option+Up: take the newest queued row out of the queue and load it into the editor. The original cannot be sent while you edit it. Press it again to put the current edit back and take the previous row. Option+Down moves the other way.
-- Enter: submit the edited row once, in its original steering or follow-up lane. Your previous draft returns to the editor. Option+X deletes the retrieved row.
-- Pi's interrupt keys (`app.interrupt` in keybindings.json, default Esc): abort the current turn. If you were editing, it puts the edited row back first. Queued steering and follow-ups start together as soon as the abort settles, or immediately if already idle.
+- Enter: submit the edited row once, in its original steering or follow-up lane. Your previous draft returns to the editor.
+- Pi's interrupt keys (`app.interrupt` in keybindings.json, Alt+X in the shared rig config, Pi default Esc): abort the current turn. If you were editing, it puts the edited row back first. Queued steering and follow-ups start together as soon as the abort settles, or immediately if already idle.
 
-With interrupt remapped, Esc stays with the editor, for example to enter vim NORMAL mode.
+Alt+X no longer deletes retrieved rows; it is reserved for interrupt in the shared config. With interrupt remapped, Esc stays with the editor, for example to enter vim NORMAL mode. Ctrl+G retains Pi's built-in external-editor action (`$VISUAL`/`$EDITOR`, Neovim here).
 
 The keys are read only while Pi's editor has focus. With nothing queued,
 Option+Up keeps Pi's own behaviour.

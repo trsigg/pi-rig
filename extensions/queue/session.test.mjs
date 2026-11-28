@@ -41,7 +41,7 @@ function gate() {
   return { open, waiting, wait: () => (reached(), opened) };
 }
 
-const KEYS = { up: "\x1b[A", "alt+c": "\x1bc", "alt+up": "\x1b[1;3A", "alt+down": "\x1b[1;3B", "alt+x": "\x1bx", escape: "\x1b", enter: "\r" };
+const KEYS = { up: "\x1b[A", "alt+up": "\x1b[1;3A", "alt+down": "\x1b[1;3B", "alt+x": "\x1bx", escape: "\x1b", enter: "\r" };
 const say = (text) => fauxAssistantMessage(fauxText(text));
 const tool = () => fauxAssistantMessage(fauxToolCall("ls", { path: "." }), { stopReason: "toolUse" });
 
@@ -252,7 +252,7 @@ test("slash rows lead the next delivery instead of following plain text", async 
 test("Up retrieves only from an empty editor, and remapped interrupt ends the edit", async (t) => {
   const g = gate();
   const s = await start(t, [async () => (await g.wait(), tool()), say("reply")]);
-  writeFileSync(join(s.agentDir, "keybindings.json"), JSON.stringify({ "app.interrupt": "alt+c" }));
+  writeFileSync(join(s.agentDir, "keybindings.json"), JSON.stringify({ "app.interrupt": "alt+x" }));
   await s.session.reload();
   const run = s.session.prompt("go");
   await g.waiting;
@@ -264,13 +264,14 @@ test("Up retrieves only from an empty editor, and remapped interrupt ends the ed
   assert.equal(s.state.editor, "queued");
   s.press("escape");
   assert.equal(s.state.editor, "queued");
-  s.press("alt+c");
+  assert.equal(s.press("alt+x"), false, "pass through to Pi's interrupt action, not queue deletion");
   assert.equal(s.state.editor, "");
+  assert.deepEqual(s.state.widget, [" Steering (1) · next turn", "   queued"], "the retrieved message is preserved");
   g.open();
   await run;
 });
 
-test("retrieving, cycling and deleting queued rows preserves edits and the draft", async (t) => {
+test("retrieving and cycling queued rows preserves edits and the draft", async (t) => {
   const g = gate();
   const { session, state, press } = await start(t, [async () => (await g.wait(), tool()), say("turned"), say("f")]);
   const run = session.prompt("go");
@@ -288,16 +289,18 @@ test("retrieving, cycling and deleting queued rows preserves edits and the draft
   press("alt+up");
   press("alt+up"); // up to s2
   assert.equal(state.editor, "s2");
-  press("alt+x"); // s2 gone; f1 edited is selected
+  assert.equal(press("alt+x"), false, "Alt+X is not a hard-coded delete action");
+  assert.equal(state.editor, "s2", "the retrieved row is not deleted");
+  press("alt+down"); // put s2 back; f1 edited is selected
   assert.equal(state.editor, "f1 edited");
   state.editor = "thrown away";
   press("escape"); // Esc requeues the edited text; Pi aborts outside this fake UI
   assert.equal(state.editor, "my draft");
-  assert.deepEqual(state.widget, [" Steering (1) · next turn", "   s1", " Follow-ups (1) · after the run", "   thrown away"]);
+  assert.deepEqual(state.widget, [" Steering (2) · next turn", "   s1", "   s2", " Follow-ups (1) · after the run", "   thrown away"]);
 
   g.open();
   await run;
-  assert.deepEqual(transcript(session), ["user: go", "assistant: [ls]", "user: s1", "assistant: turned", "user: thrown away", "assistant: f"]);
+  assert.deepEqual(transcript(session), ["user: go", "assistant: [ls]", "user: s1\n\ns2", "assistant: turned", "user: thrown away", "assistant: f"]);
 });
 
 test("Option+Up takes a steer out of the queue; submitting the edit delivers it once", async (t) => {

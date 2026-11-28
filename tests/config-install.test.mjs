@@ -36,7 +36,7 @@ function snapshot(dir) {
 test("portable files contain only the intended shared defaults", () => {
   const settings = read(join(root, "config/settings.json"));
   assert.deepEqual(settings, {
-    packages: ["~/pi-rig", "npm:pi-vim", "npm:pi-btw", "npm:pi-sticky-header"],
+    packages: ["~/pi-rig", "npm:pi-vim", "npm:pi-btw", "npm:pi-sticky-header", "npm:claude-code-pi"],
     theme: "dark", compaction: { enabled: true, reserveTokens: 50000 }, steeringMode: "all", followUpMode: "all",
     transport: "auto", markdown: { mermaid: "streaming" }, tuiMode: "fullscreen", defaultThinkingLevel: "medium", cacheWarming: "idle",
   });
@@ -45,7 +45,7 @@ test("portable files contain only the intended shared defaults", () => {
     "prompt-timing": { enabled: false },
   });
   assert.deepEqual(read(join(root, "config/keybindings.json")), {
-    "tui.editor.cursorLeft": ["left"], "app.models.save": ["alt+s"], "app.thinking.save": ["alt+s"], "app.session.toggleSort": ["alt+s"], "app.interrupt": ["alt+c"],
+    "tui.editor.cursorLeft": ["left"], "app.models.save": ["alt+s"], "app.thinking.save": ["alt+s"], "app.session.toggleSort": ["alt+s"], "app.interrupt": ["alt+x"],
   });
 });
 

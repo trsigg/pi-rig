@@ -248,19 +248,6 @@ export default function (pi: ExtensionAPI) {
     draw();
   };
 
-  const remove = () => {
-    const next = ordered().at(-1);
-    if (!next) {
-      endEdit();
-      draw();
-      return dispatchIdle();
-    }
-    rows = rows.filter((r) => r !== next);
-    edit!.row = next;
-    ctx!.ui.setEditorText(next.text);
-    draw();
-  };
-
   // Keys are read here rather than through registerShortcut: overriding Pi's Option+Up
   // that way prints an "[Extension issues]" warning at every start. Only while Pi's editor
   // has focus, so pickers keep their own Option+Up/Down.
@@ -278,7 +265,6 @@ export default function (pi: ExtensionAPI) {
       if (matchesKey(data, "alt+up")) return select(-1), true;
       if (!edit && matchesKey(data, "up") && !ctx!.ui.getEditorText()) return select(-1), true;
       if (edit && matchesKey(data, "alt+down")) return select(1), true;
-      if (edit && matchesKey(data, "alt+x")) return remove(), true;
       if (edit && interrupt.some((key) => matchesKey(data, key))) {
         const row = endEdit(ctx!.ui.getEditorText());
         if (row) putBack(row);
