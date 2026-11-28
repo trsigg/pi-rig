@@ -3,7 +3,8 @@
     "~/pi-rig",
     "npm:pi-vim",
     "npm:pi-btw",
-    "npm:pi-sticky-header"
+    "npm:pi-sticky-header",
+    "npm:claude-code-pi"
   ],
   "theme": "dark",
   "compaction": {
