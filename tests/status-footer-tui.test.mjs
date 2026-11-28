@@ -26,11 +26,10 @@ function colouredScreen(tui) {
 }
 // Pi 1.0's system theme in 256 colours: accent, warning, error; SGR dim.
 const [ACCENT, WARNING, ERROR] = [5, 3, 1].map((c) => (s) => `\x1b[38;5;${c}m${s}`);
-const DIM = (s) => `\x1b[2m${s}`;
 const OFF = "\x1b[39m";
 
 async function start(t, options) {
-  const tui = await startTui(t, { extensions: [FIXTURE], ...options });
+  const tui = await startTui(t, { extensions: [FIXTURE], args: ["--provider", "openai"], ...options });
   t.after(() => assert.deepEqual(liveGroup(tui.pid), []));
   return tui;
 }
@@ -43,12 +42,12 @@ test("two-line footer; the dirty mark appears after a tool writes a file", async
     "",
     BORDER,
     "harness-1 off  │  in 0 out 0 cache -- $0.000  │  ctx [░░░░░░░░░░] 0%",
-    "~/cwd main  │  Q claude 78%/41% · codex 12%  │  TTFT -- · TPS --",
+    "~/cwd main  │  codex 5h:78% 7d:12%  │  TTFT -- · TPS --",
   ]));
-  // Colours: context in accent below 70%; claude's lowest bucket (41%) in warning, codex (12%) in error.
+  // Colours: context in accent below 70%; Codex's lowest bucket (12%) in error.
   const footer = colouredScreen(tui).slice(22, 24);
   assert.ok(footer[0].endsWith(`${ACCENT("ctx [░░░░░░░░░░] 0%")}${OFF}`), JSON.stringify(footer[0]));
-  assert.ok(footer[1].includes(`${DIM("Q")}\x1b[0m ${WARNING("claude 78%/41%")}\x1b[2m\x1b[39m · \x1b[0m${ERROR("codex 12%")}${OFF}`), JSON.stringify(footer[1]));
+  assert.ok(footer[1].includes(`${ERROR("codex 5h:78% 7d:12%")}${OFF}`), JSON.stringify(footer[1]));
 
   tui.type("go");
   tui.keys("Enter");
@@ -60,7 +59,7 @@ test("two-line footer; the dirty mark appears after a tool writes a file", async
       "",
       BORDER,
       "harness-1 off  │  in 0 out 12 cache 7% $0.000  │  ctx [░░░░░░░░░░] 0%",
-      "~/cwd main*  │  Q claude 78%/41% · codex 12%  │  TTFT -- · TPS --",
+      "~/cwd main*  │  codex 5h:78% 7d:12%  │  TTFT -- · TPS --",
     ],
   ));
   const row = colouredScreen(tui).find((r) => r.startsWith("~/cwd"));
@@ -77,7 +76,7 @@ test("two-line footer; the dirty mark appears after a tool writes a file", async
       "",
       BORDER,
       "harness-1 off  │  in 0 out 0 cache -- $0.000  │  ctx [░░░░░░░░░░] 0%",
-      "~/cwd main*  │  Q claude 78%/41% · codex 12%  │  TTFT -- · TPS --",
+      "~/cwd main*  │  codex 5h:78% 7d:12%  │  TTFT -- · TPS --",
     ],
   ));
 });
@@ -91,8 +90,7 @@ test("a narrow terminal wraps the footer between segments", async (t) => {
     "harness-1 off",
     "in 0 out 0 cache -- $0.000",
     "ctx [░░░░░░░░░░] 0%",
-    "~/cwd main",
-    "Q claude 78%/41% · codex 12%",
+    "~/cwd main  │  codex 5h:78% 7d:12%",
     "TTFT -- · TPS --",
   ]));
 });

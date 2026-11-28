@@ -1,10 +1,6 @@
-// Scripted-model session: the faux model calls get_quotas against a fake loopback feed.
+// Scripted-model session: the faux model calls get_quotas against an injected feed.
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
-import { getAgentDir } from "@earendil-works/pi-coding-agent";
 import { fauxAssistantMessage, fauxText, fauxToolCall, scriptedSession } from "../../tests/helpers/session.mjs";
 import "../../tests/fixtures/tool-display/pi-tui.mjs"; // before the extension, which draws with pi-tui
 const { default: status } = await import("./index.ts");
@@ -17,23 +13,13 @@ const FEED = {
 };
 
 test("get_quotas in a scripted session, with and without a provider filter", async (t) => {
-  const server = createServer((_req, res) => res.end(JSON.stringify(FEED)));
-  await new Promise((r) => server.listen(0, "127.0.0.1", r));
-  t.after(() => new Promise((r) => { server.closeAllConnections(); server.close(r); }));
-
   const call = (args) => [
     fauxAssistantMessage(fauxToolCall("get_quotas", args), { stopReason: "toolUse" }),
     fauxAssistantMessage(fauxText("ok")),
   ];
   const { session } = await scriptedSession(t, {
     replies: [...call({}), ...call({ provider: "codex" })],
-    extensions: [
-      (pi) => {
-        // The helper's agent dir exists only now; point the status section at the fake feed.
-        writeFileSync(join(getAgentDir(), "rig.json"), JSON.stringify({ status: { quotaPort: server.address().port } }));
-        status(pi);
-      },
-    ],
+    extensions: [(pi) => status(pi, { load: async () => FEED })],
     tools: ["get_quotas"],
   });
 

@@ -33,7 +33,7 @@ Generated settings and rig files are **not canonical**. Pi settings UI, `/rig` a
 | Extension | What it is for | Spec |
 |---|---|---|
 | [ponytail](extensions/ponytail/README.md) | Always-on guidance to build the simplest working solution, plus the `ponytail-audit` skill | [#37](https://github.com/aakshintala/pi-rig/issues/37) |
-| [status](extensions/status/README.md) | Width-aware footer (model, usage, context, git, quotas, speed and extension statuses), plus quota headroom via `get_quotas` and `/quota` | [#38](https://github.com/aakshintala/pi-rig/issues/38) |
+| [status](extensions/status/README.md) | Width-aware footer with the active model's Claude or Codex quota via Pi OAuth, plus `get_quotas` and `/quota` | [#38](https://github.com/aakshintala/pi-rig/issues/38) |
 | [rig](extensions/rig/README.md) | `/rig` settings menu over every extension's `rig.json` section | [#32](https://github.com/aakshintala/pi-rig/issues/32) |
 | [fleet](extensions/fleet/README.md) | FleetView groups running shells, shows linked agent activity, clears finished work after 10 seconds, and provides a viewer, notices and Ctrl+B | [#29](https://github.com/aakshintala/pi-rig/issues/29) |
 | [tool-display](extensions/tool-display/README.md) | Groups tool calls into static live summaries (Pi's editor owns the spinner); Ctrl+O or a click reveals errors, while built-in `read`, `edit` and `write` show call lines and edit diffs | [#40](https://github.com/aakshintala/pi-rig/issues/40) |
@@ -42,7 +42,7 @@ Generated settings and rig files are **not canonical**. Pi settings UI, `/rig` a
 | [search](extensions/search/README.md) | `grep` and `find` served by Pi's built-ins, or the FFF native index when `search.disabled` is false | [#35](https://github.com/aakshintala/pi-rig/issues/35) |
 | [stamp](extensions/stamp/README.md) | One compact duration and completion-time line per settled agent run | [#36](https://github.com/aakshintala/pi-rig/issues/36) |
 | [ask-user](extensions/ask-user/README.md) | `ask_user`: questions in a bottom panel with inline free text, no prior-prose gate | [#34](https://github.com/aakshintala/pi-rig/issues/34) |
-| [queue](extensions/queue/README.md) | Steering and follow-ups above other widgets; retrieve a row to edit, or abort and send queued steering | [#39](https://github.com/aakshintala/pi-rig/issues/39) |
+| [queue](extensions/queue/README.md) | Steering and follow-ups above other widgets; retrieve rows to edit, or interrupt with Alt+X without deleting the edit | [#39](https://github.com/aakshintala/pi-rig/issues/39) |
 | [usage](extensions/usage/README.md) | `/usage`: cost and token usage across sessions, as a graph or a table per period | [#36](https://github.com/aakshintala/pi-rig/issues/36) |
 | [context](extensions/context/README.md) | `/context`: context usage map and injections inspector | [#36](https://github.com/aakshintala/pi-rig/issues/36) |
 | [clear](extensions/clear/README.md) | `/clear`: starts a new session, as `/new` does | [#36](https://github.com/aakshintala/pi-rig/issues/36) |

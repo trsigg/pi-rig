@@ -20,6 +20,7 @@ const { rigSettings } = await import("../../shared/settings/index.ts");
 // Colours show as <role>text</role>; dim stays plain so the text reads as on screen.
 const THEME = { fg: (role, s) => (role === "dim" ? s : `<${role}>${s}</${role}>`) };
 const flush = () => new Promise((r) => setImmediate(r));
+const isQuota = (segment) => segment === "Q unavailable" || /^(?:<[^>]+>)?(?:codex|claude) /.test(segment);
 // Waits a bounded number of event-loop turns for a condition (no timers involved).
 async function settle(ok, what) {
   for (let i = 0; i < 100 && !ok(); i++) await flush();
@@ -79,13 +80,13 @@ function fakePi() {
 
 // A session driving the handlers `register(pi)` installed. ctx.cwd differs from
 // the session's cwd on purpose: the footer must use the session's.
-function session(pi, { trusted = true, mode = "tui", branch = [], gitBranch = "main", cwd = "/repo", model = "m1" } = {}) {
+function session(pi, { trusted = true, mode = "tui", branch = [], gitBranch = "main", cwd = "/repo", model = "m1", provider = "anthropic" } = {}) {
   const s = { renders: 0, getBranch: 0, contextUsage: 0, percent: 5, component: undefined, notes: [], gitBranch, statuses: new Map() };
   const ctx = {
     mode,
     cwd: "/launched-here",
     isProjectTrusted: () => trusted,
-    model: { id: model },
+    model: { id: model, provider },
     getContextUsage: () => (s.contextUsage++, { percent: s.percent }),
     sessionManager: { getBranch: () => (s.getBranch++, branch), getCwd: () => cwd },
     ui: {
@@ -124,7 +125,7 @@ test("colours: quota headroom, context fill, thinking level and the dirty mark",
   const snap = (over) => ({ model: "m1", thinking: "xhigh", totals: ZERO, contextPercent: 5, cwd: "~/r", branch: "main", dirty: true, feed: FEED, ...over });
   const [top, bottom] = footerLines(snap({}), THEME);
   assert.equal(top, "<accent>m1</accent> <thinkingXhigh>xhigh</thinkingXhigh>  │  in 0 out 0 cache -- $0.000  │  <accent>ctx [█░░░░░░░░░] 5%</accent>");
-  assert.equal(bottom, "~/r <accent>main</accent><warning>*</warning>  │  Q <text>claude 78%</text> · <warning>codex 30%</warning> · <error>cursor 10%</error>  │  TTFT -- · TPS --");
+  assert.equal(bottom, "~/r <accent>main</accent><warning>*</warning>  │  <text>claude Session:78%</text> · <warning>codex Weekly:30%</warning> · <error>cursor Month:10%</error> · gone unavailable (/quota)  │  TTFT -- · TPS --");
   assert.match(footerLines(snap({ contextPercent: 70 }), THEME)[0], /<warning>ctx \[███████░░░\] 70%<\/warning>$/);
   assert.match(footerLines(snap({ contextPercent: 90 }), THEME)[0], /<error>ctx \[█████████░\] 90%<\/error>$/);
   assert.match(footerLines(snap({ contextPercent: null }), THEME)[0], /│  ctx --$/);
@@ -132,10 +133,79 @@ test("colours: quota headroom, context fill, thinking level and the dirty mark",
   assert.equal(footerLines(snap({ feed: undefined, branch: null }), THEME)[1], "~/r  │  TTFT -- · TPS --");
 });
 
-test("a quota just under a threshold takes the colour of its exact value, not of its rounded text", () => {
-  const feed = { providers: [{ id: "a", quotas: [{ label: "x", percentRemaining: 19.6, status: "low" }] }, { id: "b", quotas: [{ label: "x", percentRemaining: 49.7, status: "healthy" }] }] };
-  const bottom = footerLines({ totals: ZERO, contextPercent: 0, cwd: "~", branch: null, dirty: null, feed }, THEME)[1];
-  assert.match(bottom, /Q <error>a 20%<\/error> · <warning>b 50%<\/warning>/);
+test("quota display follows the active provider, including unsupported providers and failures", () => {
+  const snap = { totals: ZERO, contextPercent: 0, cwd: "~", branch: null, dirty: null, feed: FEED };
+  const bottom = (provider, feed = FEED) => footerLines({ ...snap, provider, feed }, THEME)[1];
+  for (const provider of ["openai", "openai-codex"]) {
+    assert.equal(bottom(provider), "~  │  <warning>codex Weekly:30%</warning>  │  TTFT -- · TPS --", provider);
+    assert.match(bottom(provider, null), /Q unavailable/);
+  }
+  assert.equal(bottom("anthropic"), "~  │  <text>claude Session:78%</text>  │  TTFT -- · TPS --");
+  assert.match(bottom("anthropic", null), /Q unavailable/);
+  for (const provider of ["unsupported", "faux", "", null]) {
+    for (const feed of [FEED, null, undefined, { providers: [{ id: "claude", quotas: [], unavailable: "failed" }] }]) {
+      const rendered = footerLines({ ...snap, provider, feed }, THEME)[1];
+      assert.equal(rendered, "~  │  TTFT -- · TPS --", `${provider}: ${JSON.stringify(feed)}`);
+    }
+  }
+  const failures = { providers: [{ id: "codex", quotas: [], unavailable: "failed" }, { id: "claude", quotas: [], unavailable: "failed" }] };
+  assert.equal(bottom("openai", failures), "~  │  codex unavailable (/quota)  │  TTFT -- · TPS --");
+  assert.equal(bottom("anthropic", failures), "~  │  claude unavailable (/quota)  │  TTFT -- · TPS --");
+  assert.match(bottom(undefined), /claude.*codex.*cursor.*gone/, "omitted provider preserves standalone formatting");
+});
+
+test("Claude family buckets only appear for the selected model; generic windows always remain", () => {
+  const feed = { providers: [{ id: "claude", quotas: [
+    { label: "5h", percentRemaining: 80, status: "healthy" },
+    { label: "7d", percentRemaining: 70, status: "healthy" },
+    { label: "7d Sonnet", percentRemaining: 40, status: "healthy" },
+    { label: "7d Opus", percentRemaining: 5, status: "low", resetsAt: "2026-06-01T13:00:00Z" },
+  ] }] };
+  const snap = { totals: ZERO, contextPercent: 0, cwd: "~", branch: null, dirty: null, feed, now: Date.parse("2026-06-01T12:00:00Z") };
+  for (const [model, quota] of [
+    ["claude-sonnet-4-6", "<warning>claude 5h:80% 7d:70% 7d Sonnet:40%</warning>"],
+    ["Claude-Opus-4-6", "<error>claude 5h:80% 7d:70% 7d Opus:5%↻1h</error>"],
+    ["claude-haiku-4-5", "<text>claude 5h:80% 7d:70%</text>"],
+    [undefined, "<text>claude 5h:80% 7d:70%</text>"],
+  ]) {
+    assert.equal(footerLines({ ...snap, provider: "anthropic", model }, THEME)[1], `~  │  ${quota}  │  TTFT -- · TPS --`, model);
+  }
+  assert.match(footerLines({ ...snap, model: "claude-sonnet-4-6" }, THEME)[1], /7d Sonnet:40% 7d Opus:5%↻1h/, "standalone formatting still shows every bucket");
+  assert.doesNotMatch(footerLines({ ...snap, provider: "openai", model: "sonnet" }, THEME)[1], /claude|7d Sonnet|7d Opus/);
+});
+
+test("quota colour and resets use exact percentages, not rounded text", () => {
+  const now = Date.parse("2026-06-01T12:00:00Z");
+  const resetsAt = "2026-06-01T13:14:00Z";
+  const feed = { providers: [
+    { id: "a", quotas: [{ label: "x", percentRemaining: 19.6, resetsAt, status: "low" }] },
+    { id: "b", quotas: [{ label: "x", percentRemaining: 49.7, resetsAt, status: "healthy" }] },
+    { id: "c", quotas: [{ label: "x", percentRemaining: 20, resetsAt, status: "healthy" }] },
+  ] };
+  const bottom = footerLines({ totals: ZERO, contextPercent: 0, cwd: "~", branch: null, dirty: null, feed, now }, THEME)[1];
+  assert.equal(bottom, "~  │  <error>a x:20%↻1h14m</error> · <warning>b x:50%</warning> · <warning>c x:20%</warning>  │  TTFT -- · TPS --");
+});
+
+test("quota buckets show labels, remaining amounts and deterministic resets; unavailable and no-data providers stay visible", () => {
+  const now = Date.parse("2026-06-01T12:00:00Z");
+  const feed = {
+    providers: [
+      { id: "claude", quotas: [
+        { label: "Session", percentRemaining: 78, resetsAt: "2026-06-01T13:30:00Z", status: "healthy" },
+        { label: "Weekly", percentRemaining: 41, resetsAt: "2026-06-03T15:00:00Z", status: "healthy" },
+      ] },
+      { id: "codex", quotas: [
+        { label: "5h", percentRemaining: 16, resetsAt: "2026-06-01T13:14:00Z", status: "low" },
+        { label: "7d", percentRemaining: 12, resetsAt: "2026-06-03T15:00:00Z", status: "low" },
+      ] },
+      { id: "soon", quotas: [{ label: "Session", percentRemaining: 0, resetsAt: "2026-06-01T11:59:00Z", status: "depleted" }] },
+      { id: "gone", unavailable: "logged out", quotas: [{ label: "Old", percentRemaining: 99, status: "healthy" }] },
+      { id: "balance", quotas: [{ label: "Credits", percentRemaining: null, balanceRemaining: 12, balanceUnit: "credits", status: "healthy" }] },
+      { id: "empty", quotas: [] },
+    ],
+  };
+  const bottom = footerLines({ totals: ZERO, contextPercent: 0, cwd: "~", branch: null, dirty: null, feed, now }, THEME)[1];
+  assert.equal(bottom, "~  │  <warning>claude Session:78% Weekly:41%</warning> · <error>codex 5h:16%↻1h14m 7d:12%↻2d3h</error> · <error>soon Session:0%↻soon</error> · gone unavailable (/quota) · balance no data · empty no data  │  TTFT -- · TPS --");
 });
 
 test("an unknown thinking level draws in the off colour instead of throwing", () => {
@@ -150,7 +220,7 @@ test("cwd, branch, model and provider ids are drawn as plain text", () => {
   const feed = { providers: [{ id: evil, quotas: [{ label: "x", percentRemaining: 90, status: "healthy" }] }] };
   const [top, bottom] = footerLines({ model: evil, totals: ZERO, contextPercent: 0, cwd: `~/${evil}`, branch: evil, dirty: null, feed }, THEME);
   assert.equal(top.split("  │  ")[0], "<accent>red x</accent>");
-  assert.equal(bottom.split("  │  ").slice(0, 2).join("  │  "), "~/red x <accent>red x</accent>  │  Q <text>red x 90%</text>");
+  assert.equal(bottom.split("  │  ").slice(0, 2).join("  │  "), "~/red x <accent>red x</accent>  │  <text>red x x:90%</text>");
 });
 
 test("token counts switch unit where the rounded text does", () => {
@@ -232,7 +302,7 @@ test("the per-width render cache never serves a stale line: model, thinking, bra
   assert.notEqual(s.lines()[0], before, "branch");
 
   before = s.lines()[0];
-  footer.quotas({ providers: [{ id: "solo", quotas: [{ label: "x", percentRemaining: 5, status: "low" }] }] });
+  footer.quotas({ providers: [{ id: "claude", quotas: [{ label: "x", percentRemaining: 5, status: "low" }] }] });
   assert.notEqual(s.lines()[0], before, "quota");
 
   before = s.lines()[0];
@@ -242,6 +312,33 @@ test("the per-width render cache never serves a stale line: model, thinking, bra
   // Same width, nothing changed since: the cache serves the identical array back.
   const same = s.lines();
   assert.equal(s.lines(), same);
+});
+
+test("registered footer snapshots model values at events and switches Claude family buckets at the same width", async () => {
+  const pi = fakePi();
+  const footer = registerFooter(pi, { gitDirty: async () => null });
+  const s = session(pi, { trusted: false, model: "claude-sonnet-4" });
+  await s.emit("session_start");
+  footer.quotas({ providers: [{ id: "claude", quotas: [
+    { label: "5h", percentRemaining: 80, status: "healthy" },
+    { label: "7d Sonnet", percentRemaining: 60, status: "healthy" },
+    { label: "7d Opus", percentRemaining: 30, status: "healthy" },
+  ] }] });
+  assert.match(s.lines()[0], /claude 5h:80% 7d Sonnet:60%/);
+  assert.doesNotMatch(s.lines()[0], /7d Opus/);
+  s.ctx.model.id = "claude-opus-4";
+  s.component.invalidate(); // bypass the render cache without measuring again
+  assert.match(s.lines()[0], /^<accent>claude-sonnet-4<\/accent>/, "render does not read live context");
+  assert.doesNotMatch(s.lines()[0], /7d Opus/);
+  await s.emit("model_select");
+  assert.match(s.lines()[0], /^<accent>claude-opus-4<\/accent>/);
+  assert.match(s.lines()[0], /claude 5h:80% 7d Opus:30%/);
+  assert.doesNotMatch(s.lines()[0], /7d Sonnet/);
+  s.ctx.model.id = "claude-haiku-4";
+  await s.emit("model_select");
+  assert.match(s.lines()[0], /claude 5h:80%/);
+  assert.doesNotMatch(s.lines()[0], /7d Sonnet|7d Opus/);
+  await s.emit("session_shutdown");
 });
 
 test("footer combines wide rows and wraps narrow rows only between segments", () => {
@@ -422,17 +519,16 @@ test("two sessions in one process keep their own timing and usage", async () => 
   assert.match(sb.lines()[0], /in 0 out 0/);
 });
 
-test("the footer mirrors the quota client: new feeds, failures, stale drops and port changes, and ignores a fetch the port change aborted", async () => {
+test("the footer mirrors quota feeds, failures and stale drops; model selection preserves cached feeds and in-flight loads", async () => {
   let clock = 0;
-  let reply = () => Response.json(FEED);
+  let reply = () => FEED;
   let fetches = 0;
   let tick;
   const quotaTimers = { ...fakeTimers(), setInterval: (fn) => ((tick = fn), 1), clearInterval() {} };
   const pi = fakePi();
-  status(pi, { fetch: async (_url, init) => (fetches++, reply(init)), now: () => clock, quotaTimers, gitDirty: async () => null });
-  const section = rigSettings(agentDir).sections().find((x) => x.name === "status");
+  status(pi, { load: async (signal) => (fetches++, reply(signal)), now: () => clock, quotaTimers, gitDirty: async () => null });
   const s = session(pi, { trusted: false });
-  const quotas = () => s.lines()[0].split("  │  ").find((p) => p.startsWith("Q"));
+  const quotas = () => s.lines()[0].split("  │  ").find(isQuota);
   const poll = async () => {
     const n = fetches;
     tick ? tick() : await s.emit("session_start"); // a TUI session start polls, then every tick
@@ -446,7 +542,7 @@ test("the footer mirrors the quota client: new feeds, failures, stale drops and 
   };
   try {
     await poll();
-    const shown = "Q <text>claude 78%</text> · <warning>codex 30%</warning> · <error>cursor 10%</error>";
+    const shown = "<text>claude Session:78%</text>";
     assert.equal(quotas(), shown);
 
     reply = () => {
@@ -462,23 +558,44 @@ test("the footer mirrors the quota client: new feeds, failures, stale drops and 
     assert.equal(quotas(), "Q unavailable");
     assert.match(await quota(), /unavailable/, "/quota agrees");
 
-    reply = () => Response.json(FEED);
+    reply = () => FEED;
     await poll();
     assert.equal(quotas(), shown);
-    let aborted = false;
-    reply = (init) => new Promise((_, reject) => init.signal.addEventListener("abort", () => ((aborted = true), reject(new DOMException("aborted", "AbortError")))));
-    const n = fetches;
+    const cachedFetches = fetches;
+    s.ctx.model.id = "gpt-5";
+    s.ctx.model.provider = "openai-codex";
+    await s.emit("model_select");
+    assert.equal(quotas(), "<warning>codex Weekly:30%</warning>", "the newly selected provider's cached quota is visible immediately");
+    assert.match(s.lines()[0], /^<accent>gpt-5<\/accent>/, "the model label updates at the same width");
+    assert.doesNotMatch(s.lines()[0], /claude/, "the old provider is hidden");
+    assert.equal(fetches, cachedFetches, "a switch does not refetch a fresh feed");
+
+    s.ctx.model = { id: "other-model", provider: "unsupported" };
+    await s.emit("model_select");
+    assert.equal(quotas(), undefined, "unsupported models hide cached quotas");
+    s.ctx.model = undefined;
+    await s.emit("model_select");
+    assert.equal(quotas(), undefined, "no selected model hides quotas too");
+    assert.doesNotMatch(s.lines()[0], /gpt-5|other-model/, "no model label leaks from the previous selection");
+    s.ctx.model = { id: "claude-sonnet-4", provider: "anthropic" };
+    await s.emit("model_select");
+    assert.equal(quotas(), shown, "switching back reuses the feed");
+    assert.equal(fetches, cachedFetches);
+
+    let oldSignal, finishOld;
+    reply = (signal) => new Promise((resolve) => ((oldSignal = signal), (finishOld = resolve)));
     tick();
-    await settle(() => fetches === n + 1, "a fetch is in flight");
-    section.set("quotaPort", 9999);
-    assert.equal(quotas(), undefined, "a port change clears the footer with the client's cache");
-    await settle(() => aborted, "the port change aborts the fetch");
-    await flush();
-    await flush();
-    assert.equal(quotas(), undefined, "the aborted fetch leaves the cleared cache alone");
+    await settle(() => fetches === cachedFetches + 1, "a load is in flight");
+    clock += 61_000; // stale cache: a switch must join, not restart, the request
+    s.ctx.model = { id: "gpt-5", provider: "openai" };
+    await s.emit("model_select");
+    assert.equal(oldSignal.aborted, false, "model selection leaves the old load running");
+    assert.equal(fetches, cachedFetches + 1, "model selection joins the in-flight request");
+    assert.equal(quotas(), "<warning>codex Weekly:30%</warning>", "cached data stays visible while refreshing");
+    finishOld({ providers: [{ id: "codex", quotas: [{ label: "7d", percentRemaining: 88, status: "healthy" }] }] });
+    await settle(() => quotas() === "<text>codex 7d:88%</text>", "the shared load updates the selected provider");
   } finally {
     await s.emit("session_shutdown");
-    section.reset("quotaPort");
   }
   // Quotas cost prompt tokens only through get_quotas: nothing shapes the prompt or context.
   for (const name of ["before_agent_start", "context", "input"]) assert.equal(pi.handlers[name], undefined, name);
@@ -490,25 +607,25 @@ test("a hung quota fetch that times out drops a stale feed from the footer, as t
   let fetches = 0;
   let tick;
   const timers = { ...fakeTimers(), setInterval: (fn) => ((tick = fn), 1), clearInterval() {} };
-  const fetch = (_url, init) => {
+  const load = (signal) => {
     fetches++;
-    if (mode === "ok") return Promise.resolve(Response.json(FEED));
-    if (mode === "fail") return Promise.reject(new TypeError("fetch failed"));
-    return new Promise((_, reject) => init.signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
+    if (mode === "ok") return Promise.resolve(FEED);
+    if (mode === "fail") return Promise.reject(new TypeError("load failed"));
+    return new Promise((_, reject) => signal.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))));
   };
   const pi = fakePi();
-  status(pi, { fetch, now: () => clock, quotaTimers: timers, gitDirty: async () => null });
+  status(pi, { load, now: () => clock, quotaTimers: timers, gitDirty: async () => null });
   const s = session(pi, { trusted: false });
-  const quotas = () => s.lines()[0].split("  │  ").find((p) => p.startsWith("Q"));
+  const quotas = () => s.lines()[0].split("  │  ").find(isQuota);
   try {
     await s.emit("session_start");
-    await settle(() => quotas()?.startsWith("Q <text>claude"), "first feed shown");
+    await settle(() => quotas()?.startsWith("<text>claude"), "first feed shown");
 
     mode = "hang";
     clock = 61_000; // the feed is now stale
     tick();
     await settle(() => fetches === 2);
-    assert.match(quotas(), /^Q <text>claude/, "still shown while the fetch hangs");
+    assert.match(quotas(), /^<text>claude/, "still shown while the fetch hangs");
     timers.fire(); // the client's 5 s timeout aborts the fetch
     await settle(() => quotas() === "Q unavailable", "the stale feed is dropped on timeout");
     mode = "fail";
@@ -520,14 +637,14 @@ test("a hung quota fetch that times out drops a stale feed from the footer, as t
 });
 
 test("a shut-down footer stops mirroring the quota client", async () => {
-  let reply = () => Response.json(FEED);
+  let reply = () => FEED;
   let clock = 0;
   const pi = fakePi();
-  status(pi, { fetch: async () => reply(), now: () => clock, quotaTimers: { ...fakeTimers(), setInterval: () => 1, clearInterval() {} }, gitDirty: async () => null });
+  status(pi, { load: async () => reply(), now: () => clock, quotaTimers: { ...fakeTimers(), setInterval: () => 1, clearInterval() {} }, gitDirty: async () => null });
   const s = session(pi, { trusted: false });
-  const quotas = () => s.lines()[0].split("  │  ").find((p) => p.startsWith("Q"));
+  const quotas = () => s.lines()[0].split("  │  ").find(isQuota);
   await s.emit("session_start");
-  await settle(() => quotas()?.startsWith("Q <text>claude"), "first feed shown");
+  await settle(() => quotas()?.startsWith("<text>claude"), "first feed shown");
   const shown = quotas();
   await s.emit("session_shutdown");
   await s.emit("session_shutdown"); // idempotent
@@ -548,12 +665,12 @@ test("quota off: no tool, command, fetch or footer segment", async () => {
     let fetches = 0;
     const tools = [];
     const pi = { ...fakePi(), registerTool: (t) => tools.push(t.name) };
-    status(pi, { fetch: async () => (fetches++, Response.json(FEED)), quotaTimers: { ...fakeTimers(), setInterval: () => 1, clearInterval() {} }, gitDirty: async () => null });
+    status(pi, { load: async () => (fetches++, FEED), quotaTimers: { ...fakeTimers(), setInterval: () => 1, clearInterval() {} }, gitDirty: async () => null });
     const s = session(pi, { trusted: false });
     await s.emit("session_start");
     await flush();
     assert.deepEqual([tools, Object.keys(pi.commands), fetches], [[], [], 0]);
-    assert.ok(!s.lines()[0].includes("Q "), "no quota segment");
+    assert.ok(!s.lines()[0].split("  │  ").some(isQuota), "no quota segment");
     await s.emit("session_shutdown");
   } finally {
     section.reset("quota");

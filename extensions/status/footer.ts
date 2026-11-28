@@ -6,7 +6,7 @@
 import type { ExtensionAPI, ExtensionContext, Theme } from "@earendil-works/pi-coding-agent";
 import { blankRepoFilters, GIT_LIMITS, runGit } from "../../shared/git/index.ts"; // no repo code runs
 import { formatCount, keepSgr, oneLine } from "../../shared/text/index.ts"; // cwd, branch, model and provider ids come from outside
-import type { Feed } from "./quota.ts";
+import { quotaProvider, until, type Feed } from "./quota.ts";
 
 export const GIT_DEBOUNCE_MS = 300;
 const CTX_WARN = 70, CTX_DANGER = 90;
@@ -75,14 +75,16 @@ export const tokens = formatCount;
 
 export interface Snapshot {
   model?: string;
+  provider?: string;
   thinking?: string;
   totals: Totals;
   contextPercent: number | null;
   cwd: string;
   branch: string | null;
   dirty: boolean | null;
-  /** undefined: nothing to show yet; null: QuotaBar is unreachable. */
+  /** undefined: nothing to show yet; null: quota fetching failed. */
   feed: Feed | null | undefined;
+  now?: number;
   perf?: { ttftMs: number; tps?: number };
   statuses?: string[];
 }
@@ -117,17 +119,30 @@ export function footerSegments(s: Snapshot, theme: Pick<Theme, "fg">): string[][
   const cwd = oneLine(s.cwd);
   const branch = s.branch && oneLine(s.branch);
   const bottom = [branch ? `${cwd} ${fg("accent", branch)}${s.dirty ? fg("warning", "*") : ""}` : cwd];
-  if (s.feed === null) bottom.push(dim("Q unavailable"));
-  else if (s.feed) {
-    const parts = s.feed.providers
-      .filter((pr) => !pr.unavailable && pr.quotas.some((q) => typeof q.percentRemaining === "number"))
-      .map((pr) => {
-        // Balance-only buckets (null percent) have no headroom to colour.
-        const left = pr.quotas.flatMap((q) => (typeof q.percentRemaining === "number" ? [q.percentRemaining] : []));
-        const min = Math.min(...left); // colour from the exact value, not the rounded text
-        return fg(min < QUOTA_DANGER ? "error" : min < QUOTA_WARN ? "warning" : "text", `${oneLine(pr.id)} ${left.map((v) => `${Math.round(v)}%`).join("/")}`);
+  const selectedQuota = s.provider === undefined ? undefined : quotaProvider(s.provider);
+  const showQuota = s.provider === undefined || selectedQuota !== undefined;
+  if (showQuota && s.feed === null) bottom.push(dim("Q unavailable"));
+  else if (showQuota && s.feed) {
+    const parts = s.feed.providers.filter((pr) => !selectedQuota || pr.id === selectedQuota).map((pr) => {
+      const id = oneLine(pr.id);
+      if (pr.unavailable) return fg("dim", `${id} unavailable (/quota)`);
+      const buckets = pr.quotas.filter((q) => {
+        if (typeof q.percentRemaining !== "number") return false;
+        if (pr.id === "claude" && s.provider !== undefined) {
+          if (q.label === "7d Sonnet" && !/sonnet/i.test(s.model ?? "")) return false;
+          if (q.label === "7d Opus" && !/opus/i.test(s.model ?? "")) return false;
+        }
+        return true;
       });
-    if (parts.length) bottom.push(`${dim("Q")} ${parts.join(dim(" · "))}`);
+      if (!buckets.length) return fg("dim", `${id} no data`);
+      const min = Math.min(...buckets.map((q) => q.percentRemaining!));
+      const amounts = buckets.map((q) => {
+        const reset = q.percentRemaining! < QUOTA_DANGER ? until(q.resetsAt, s.now ?? Date.now()) : null;
+        return `${oneLine(q.label)}:${Math.round(q.percentRemaining!)}%${reset ? `↻${reset}` : ""}`;
+      });
+      return fg(min < QUOTA_DANGER ? "error" : min < QUOTA_WARN ? "warning" : "text", `${id} ${amounts.join(" ")}`);
+    });
+    if (parts.length) bottom.push(parts.join(dim(" · ")));
   }
   const perf = s.perf;
   const ttft = perf ? (perf.ttftMs < 1000 ? `${Math.round(perf.ttftMs)}ms` : `${(perf.ttftMs / 1000).toFixed(1)}s`) : "--";
@@ -168,6 +183,8 @@ const tilde = (cwd: string) => {
 export function registerFooter(pi: ExtensionAPI, { timers = globalThis, now = Date.now, gitDirty: git = gitDirty }: FooterDeps = {}) {
   let totals = zero();
   let contextPercent: number | null = null;
+  let model: string | undefined;
+  let provider = "";
   let feed: Feed | null | undefined;
   let dirty: boolean | null = null;
   let perf: Snapshot["perf"];
@@ -217,6 +234,8 @@ export function registerFooter(pi: ExtensionAPI, { timers = globalThis, now = Da
 
   const measure = (ctx: ExtensionContext) => {
     contextPercent = ctx.getContextUsage()?.percent ?? null;
+    model = ctx.model?.id;
+    provider = ctx.model?.provider ?? "";
   };
 
   let listeners: (() => void)[] = [];
@@ -268,7 +287,8 @@ export function registerFooter(pi: ExtensionAPI, { timers = globalThis, now = Da
           cacheKey = key;
           return (cached = layoutFooter(footerSegments(
             {
-              model: ctx.model?.id,
+              model,
+              provider,
               thinking: pi.getThinkingLevel(),
               totals,
               contextPercent,
@@ -276,6 +296,7 @@ export function registerFooter(pi: ExtensionAPI, { timers = globalThis, now = Da
               branch: footerData.getGitBranch(),
               dirty,
               feed,
+              now: now(),
               perf,
               statuses,
             },

@@ -1,13 +1,14 @@
-// The rig's one quota client: QuotaBar.app's loopback feed, cached, with
-// concurrent requests merged into one fetch. Serves get_quotas and /quota,
-// and (ticket #66) the footer. Polls only while a TUI session is active.
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+// One direct quota client shared by get_quotas, /quota and the footer.
+// Concurrent requests merge; polling runs only in TUI sessions.
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { fetchOpenAIQuota } from "./openai.ts";
+import { fetchAnthropicQuota } from "./anthropic.ts";
 import { resultText, toolRenderers } from "../../shared/tool-display/index.ts";
 
 export const FOOTER_TIMEOUT_MS = 5_000;
 export const CALL_TIMEOUT_MS = 8_000;
 
-// Older QuotaBar feeds lack the balance and units fields and always send a percentage.
+// Normalized display data; credentials and raw provider replies never enter it.
 export type Bucket = {
   label: string;
   percentRemaining: number | null; // null (or absent) for a balance-only bucket
@@ -29,21 +30,20 @@ export type Provider = {
   throttledUntil?: string | null;
   quotas: Bucket[];
 };
-export type Feed = { generatedAt?: string; providers: Provider[]; disabledProviderIds?: string[] };
+export type Feed = { generatedAt?: string; providers: Provider[]; retryAt?: number };
 
 type Timers = Pick<typeof globalThis, "setTimeout" | "clearTimeout" | "setInterval" | "clearInterval">;
 
 export interface ClientOptions {
-  port: () => number;
+  load: (signal: AbortSignal) => Promise<Feed>;
   refreshMs: () => number;
-  fetch?: typeof fetch;
   timers?: Timers;
   now?: () => number;
 }
 
 export type QuotaClient = ReturnType<typeof createQuotaClient>;
 
-export function createQuotaClient({ port, refreshMs, fetch: fetchFn = fetch, timers = globalThis, now = Date.now }: ClientOptions) {
+export function createQuotaClient({ load, refreshMs, timers = globalThis, now = Date.now }: ClientOptions) {
   type Pending = { promise: Promise<Feed | null>; controller: AbortController; timer?: ReturnType<typeof setTimeout>; deadline: number };
   let feed: Feed | null | undefined; // undefined: nothing fetched since creation or the last invalidate
   let fetchedAt = -Infinity;
@@ -58,19 +58,26 @@ export function createQuotaClient({ port, refreshMs, fetch: fetchFn = fetch, tim
 
   async function run(p: Pending): Promise<Feed | null> {
     const at = epoch;
+    const signal = p.controller.signal;
+    let abort: () => void;
+    const cancelled = new Promise<never>((_resolve, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener("abort", abort, { once: true });
+    });
     try {
-      const res = await fetchFn(`http://127.0.0.1:${port()}/quotas`, { signal: p.controller.signal });
-      const json = res.ok ? await res.json() : null;
+      signal.throwIfAborted();
+      // Bound the caller's wait even when Pi's credential refresh cannot be
+      // cancelled safely. Pi still finishes and persists any rotated token.
+      const json = await Promise.race([load(signal), cancelled]);
       if (!Array.isArray(json?.providers)) throw new Error("bad feed");
-      // A fetch from before stop or invalidate must not repopulate the cache. A
-      // timeout that fired after the feed arrived still counts: the feed is good.
-      if (at !== epoch) return feed ?? null;
+      if (at !== epoch || signal.aborted) return feed ?? null;
       fetchedAt = now();
       cache(json as Feed);
     } catch {
       // A failed refresh keeps the last good feed while it is still fresh.
       if (at === epoch) cache(now() - fetchedAt < refreshMs() ? feed : null);
     } finally {
+      signal.removeEventListener("abort", abort!);
       timers.clearTimeout(p.timer);
       if (inFlight === p) inFlight = null;
     }
@@ -89,9 +96,9 @@ export function createQuotaClient({ port, refreshMs, fetch: fetchFn = fetch, tim
   const refresh = () => void client.get({ force: true, timeoutMs: FOOTER_TIMEOUT_MS });
 
   const client = {
-    /** The cached feed while younger than the refresh interval, else one (shared) fetch. Null when QuotaBar is unreachable. */
+    /** Fresh cached data, else one shared fetch. Null when fetching fails. */
     get({ force = false, timeoutMs = CALL_TIMEOUT_MS } = {}): Promise<Feed | null> {
-      if (!force && feed && now() - fetchedAt < refreshMs()) return Promise.resolve(feed);
+      if (feed && (now() < (feed.retryAt ?? 0) || (!force && now() - fetchedAt < refreshMs()))) return Promise.resolve(feed);
       let p = inFlight;
       if (!p) {
         p = inFlight = { controller: new AbortController(), deadline: -Infinity } as Pending;
@@ -114,6 +121,7 @@ export function createQuotaClient({ port, refreshMs, fetch: fetchFn = fetch, tim
     /** Drops the cached feed and aborts the in-flight fetch, so the next get fetches afresh. */
     invalidate() {
       epoch++;
+      timers.clearTimeout(inFlight?.timer);
       inFlight?.controller.abort();
       inFlight = null;
       fetchedAt = -Infinity;
@@ -129,6 +137,7 @@ export function createQuotaClient({ port, refreshMs, fetch: fetchFn = fetch, tim
       epoch++;
       if (poll) timers.clearInterval(poll);
       poll = undefined;
+      timers.clearTimeout(inFlight?.timer);
       inFlight?.controller.abort();
       inFlight = null;
     },
@@ -136,9 +145,55 @@ export function createQuotaClient({ port, refreshMs, fetch: fetchFn = fetch, tim
   return client;
 }
 
-export const unavailableText = (port: number) => `QuotaBar feed unavailable on port ${port}; is QuotaBar.app running?`;
+/** Separate caches and backoff per provider; one failure cannot hide another. */
+export function createQuotaGroup(clients: Record<string, QuotaClient>): QuotaClient {
+  const entries = Object.entries(clients);
+  const feeds = new Map<string, Feed | null | undefined>();
+  const listeners = new Set<(feed: Feed | null | undefined) => void>();
+  let off: (() => void)[] = [];
+  const merged = (): Feed | null | undefined => {
+    if (entries.every(([id]) => feeds.get(id) === undefined)) return undefined;
+    if (entries.every(([id]) => feeds.get(id) === null)) return null;
+    return { providers: entries.flatMap(([id]) => {
+      const feed = feeds.get(id);
+      return feed?.providers ?? (feed === null ? [{ id, quotas: [], unavailable: "Could not fetch quotas; retry /quota refresh." }] : []);
+    }) };
+  };
+  const subscribe = () => {
+    if (off.length) return;
+    off = entries.map(([id, client]) => client.onFeed((feed) => {
+      feeds.set(id, feed);
+      const next = merged();
+      for (const listener of listeners) listener(next);
+    }));
+  };
+  return {
+    async get(options) {
+      subscribe();
+      await Promise.all(entries.map(async ([id, client]) => feeds.set(id, await client.get(options))));
+      return merged() ?? null;
+    },
+    start() { subscribe(); for (const [, client] of entries) client.start(); },
+    retime() { for (const [, client] of entries) client.retime(); },
+    invalidate() { for (const [, client] of entries) client.invalidate(); },
+    onFeed(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    stop() {
+      for (const [, client] of entries) client.stop();
+      off.splice(0).forEach((unsubscribe) => unsubscribe());
+    },
+  };
+}
 
-function until(iso: string | null | undefined, now: number): string | null {
+/** Display aliases only; credentials are always resolved under their real ids. */
+export const quotaProvider = (provider: string): string | undefined => {
+  if (["openai", "openai-codex", "codex"].includes(provider)) return "codex";
+  if (["anthropic", "claude"].includes(provider)) return "claude";
+  return undefined;
+};
+
+export const unavailableText = "Quota unavailable; use /quota refresh to retry or /login to check the account.";
+
+export function until(iso: string | null | undefined, now: number): string | null {
   if (!iso) return null;
   const at = new Date(iso).getTime();
   if (Number.isNaN(at)) return null;
@@ -221,24 +276,38 @@ export function full(feed: Feed, now = Date.now()): string {
       lines.push(`  ${q.label}: ${parts.filter(Boolean).join(", ")}`);
     }
   }
-  if (feed.disabledProviderIds?.length) lines.push(`Disabled in QuotaBar: ${feed.disabledProviderIds.join(", ")}`);
   return lines.join("\n");
 }
 
 type Settings = { get(key: string): unknown; onChange?(listener: (key: string) => void): () => void };
 
-/** Registers get_quotas and /quota on one client and ties polling to the session. Returns the client for the footer. */
-export function registerQuota(pi: ExtensionAPI, settings: Settings, deps: Partial<ClientOptions> = {}): QuotaClient {
-  const port = () => settings.get("quotaPort") as number;
-  const client = createQuotaClient({ port, refreshMs: () => (settings.get("quotaRefreshSeconds") as number) * 1000, ...deps });
+export type QuotaDeps = Partial<ClientOptions> & { fetch?: typeof fetch };
+
+/** Registers get_quotas and /quota on one client and ties polling to the session. */
+export function registerQuota(pi: ExtensionAPI, settings: Settings, deps: QuotaDeps = {}): QuotaClient {
+  let registry: ExtensionContext["modelRegistry"] | undefined;
+  const bind = (ctx: ExtensionContext) => { registry = ctx.modelRegistry; };
+  const options = {
+    refreshMs: () => (settings.get("quotaRefreshSeconds") as number) * 1000,
+    timers: deps.timers,
+    now: deps.now,
+  };
+  const client = deps.load ? createQuotaClient({ ...options, load: deps.load }) : createQuotaGroup({
+    codex: createQuotaClient({ ...options, load: (signal) => fetchOpenAIQuota(registry, signal, deps.fetch, deps.now?.()) }),
+    claude: createQuotaClient({ ...options, load: (signal) => fetchAnthropicQuota(registry, signal, deps.fetch, deps.now?.()) }),
+  });
 
   pi.on("session_start", (_event, ctx) => {
+    bind(ctx);
     if (ctx.mode === "tui") client.start();
+  });
+  pi.on("model_select", (_event, ctx) => {
+    bind(ctx);
+    if (ctx.mode === "tui") void client.get();
   });
   // Sections are shared across sessions (#95): unsubscribe, or every ended session leaves a listener.
   const off = settings.onChange?.((key) => {
     if (key === "quotaRefreshSeconds") client.retime();
-    if (key === "quotaPort") client.invalidate();
   });
   // Also fires on session switch (reason new/resume/fork) and /reload. Idempotent.
   pi.on("session_shutdown", () => {
@@ -250,10 +319,10 @@ export function registerQuota(pi: ExtensionAPI, settings: Settings, deps: Partia
     name: "get_quotas",
     label: "Get Quotas",
     description:
-      "Remaining subscription quota per AI provider, from QuotaBar.app. Returns one line per provider: percent or balance left per bucket, plus status and reset time for unhealthy buckets.",
+      "Claude and Codex subscription quotas via Pi OAuth: percent left per window, resets when low or depleted. New OpenAI OAuth quotas are not exposed.",
     parameters: {
       type: "object",
-      properties: { provider: { type: "string", description: "Provider id, e.g. claude, codex, cursor. Omit for all." } },
+      properties: { provider: { type: "string", description: "claude/anthropic or codex/openai-codex/openai. Omit for all." } },
     } as never,
     ...toolRenderers({
       title: "GetQuotas",
@@ -261,22 +330,26 @@ export function registerQuota(pi: ExtensionAPI, settings: Settings, deps: Partia
       result: (r, _a, _e, theme) => ({ summary: "Checked quotas", body: resultText(r).split("\n").map((l) => theme.fg("toolOutput", l)) }),
       summary: { verb: "checked", many: "quotas" },
     }),
-    async execute(_id, params: { provider?: string }) {
+    async execute(_id, params: { provider?: string }, _signal, _update, ctx) {
+      if (ctx) bind(ctx);
       const text = (t: string) => ({ content: [{ type: "text" as const, text: t }], details: undefined });
       const feed = await client.get();
-      if (!feed) return text(unavailableText(port()));
-      const selected = params.provider ? feed.providers.filter((p) => p.id.toLowerCase() === params.provider!.toLowerCase()) : feed.providers;
+      if (!feed) return text(unavailableText);
+      const supplied = params.provider?.toLowerCase();
+      const id = supplied && (quotaProvider(supplied) ?? supplied);
+      const selected = id ? feed.providers.filter((p) => p.id.toLowerCase() === id) : feed.providers;
       if (!selected.length) return text(clip(`Unknown provider ${params.provider}; known: ${feed.providers.map((p) => p.id).join(", ")}`));
       return text(compact(selected));
     },
   });
 
   pi.registerCommand("quota", {
-    description: "Show the full QuotaBar feed",
-    handler: async (_args, ctx) => {
-      const feed = await client.get();
-      if (feed) ctx.ui.notify(full(feed), "info");
-      else ctx.ui.notify(unavailableText(port()), "warning");
+    description: "Show subscription quotas; /quota refresh fetches now",
+    handler: async (args, ctx) => {
+      bind(ctx);
+      const feed = await client.get({ force: args.trim() === "refresh" });
+      if (feed) ctx.ui.notify(full(feed), feed.providers.some((p) => p.unavailable) ? "warning" : "info");
+      else ctx.ui.notify(unavailableText, "warning");
     },
   });
 

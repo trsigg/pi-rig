@@ -1,10 +1,31 @@
 # status
 
-A two-line footer, and quota headroom from QuotaBar.app's loopback feed
-(`http://127.0.0.1:<quotaPort>/quotas`). One client with a cache serves the
-footer, the tool and the command; concurrent requests share one fetch. If
-QuotaBar.app is not running, all three say so plainly. No quota text is added
-to agent runs.
+A width-aware footer with direct Claude and Codex quota readings, selected
+by the conversation's active model. No companion app or local service is
+required. Each provider has its own cache and backoff, shared by the footer,
+`get_quotas` and `/quota`. No quota text is added to agent runs.
+
+## Quota setup
+
+1. For Claude, run `/login anthropic` using your Claude subscription account.
+   For Codex, run `/login openai-codex` (**OpenAI Codex (legacy)**).
+2. Run `/quota refresh` to check the logins and fetch current quotas.
+
+Only OAuth subscription accounts expose these quotas; API keys do not.
+
+This is separate from the newer **OpenAI / Sign in with ChatGPT** login
+(`openai`). Keep your current model selection and login; the extension only
+uses the legacy login to read **Codex** quota. Those readings are not a claim
+about the newer direct-use OpenAI allowance, which currently has no supported
+remaining-quota API. Check that allowance at <https://chatgpt.com/settings/usage>.
+See [OpenAI's explanation](https://github.com/openai/sign-in-with-chatgpt-devkit/issues/3).
+
+Credentials are resolved and refreshed by Pi, not read or written by this
+extension. Requests go only to the fixed HTTPS Anthropic OAuth usage and
+ChatGPT Codex usage endpoints; redirects are rejected. Each endpoint receives
+only its own provider's OAuth token—never API keys or newer direct-use OpenAI
+tokens. No tokens, account identities or raw response bodies are logged or
+persisted. Both usage endpoints are undocumented and may change.
 
 ## Footer
 
@@ -16,7 +37,7 @@ or line breaks.
 
 ```
 model thinking  │  in 12k out 3.4k cache 81% $0.412  │  ctx [███░░░░░░░] 31%
-~/repo main*  │  Q claude 78%/41% · codex 12%  │  TTFT 820ms · TPS 64.2
+~/repo main*  │  codex 5h:16%↻1h14m 7d:69%  │  TTFT 820ms · TPS 64.2
 ```
 
 - Usage totals cover the current branch (replies, tool results, compactions)
@@ -31,23 +52,39 @@ model thinking  │  in 12k out 3.4k cache 81% $0.412  │  ctx [███░░
   config read ends the check before `git status` starts. It never runs
   the repo's own code: fsmonitor, hooks and repo-configured clean filters are
   disabled, and submodules are compared by commit only.
-- Quotas show what the shared client holds: after a failed refresh the last
-  feed stays until it is older than `quotaRefreshSeconds`, then the footer
-  shows `Q unavailable`. A fetch that times out counts as failed. A new
-  `quotaPort` hides quotas until the next fetch.
+- The footer follows the active model: `anthropic` shows Claude; `openai` and
+  `openai-codex` show the separate legacy Codex account's quota (with the
+  direct-use OpenAI limitation above). Other providers hide the quota segment.
+  Switching models selects cached readings immediately, without resetting
+  provider backoff. Claude's optional Sonnet/Opus weekly limits appear only for
+  the matching model family. `/quota` includes all available windows.
+- Quotas are **remaining**, with labels derived from the provider's window
+  duration. A reset countdown appears only on a window with **less than 20%**
+  remaining; `/quota` always includes available reset times. Countdown text
+  updates on quota refresh, not on a separate display timer.
+  Unavailable providers remain visible as
+  `claude unavailable (/quota)` or `codex unavailable (/quota)`; `/quota`
+  explains why. A provider's failure or throttling does not hide the other.
+- After a network failure the last reading stays only while younger than
+  `quotaRefreshSeconds`, then shows `Q unavailable`. Rejected credentials or
+  malformed responses show unavailable rather than old percentages. HTTP 429
+  responses back off for at least a minute, respecting `Retry-After` up to an
+  hour (five minutes by default); `/quota refresh` does not bypass backoff.
+  Switching models fetches only if cached readings have expired.
 - TTFT and TPS are for the last reply.
 
 ## Tool
 
-- `get_quotas({ provider? })`: one compact line per provider with percent
-  left per bucket (the balance for a balance-only bucket, such as Codex
-  credits, and used/limit counts where QuotaBar sends them); reset times only
-  for buckets that are not healthy.
+- `get_quotas({ provider? })`: compact percentages left per window, with reset
+  times for low or depleted windows. Omit `provider` for both supported accounts;
+  use `claude`/`anthropic` or `codex`/`openai-codex`/`openai` (display aliases,
+  not credential interchange). Credits and other providers are not supported.
 
 ## Command
 
-- `/quota`: the full feed (every bucket, reset time and status) as a
-  notification.
+- `/quota`: both supported accounts and every window, reset time and status,
+  or an actionable error. It is not limited to the active model.
+- `/quota refresh`: fetch immediately, unless the service requested backoff.
 
 ## Polling
 
@@ -60,9 +97,8 @@ fetch (8 s timeout; polling uses 5 s).
 
 | Key | Default | Meaning |
 |---|---|---|
-| `quota` | `true` | QuotaBar integration; `false` drops `get_quotas`, `/quota`, polling and the footer's `Q` segment (applies on `/reload`) |
-| `quotaPort` | `8787` | QuotaBar.app feed port (1 to 65535) |
+| `quota` | `true` | Direct Claude/Codex quota integration; `false` drops `get_quotas`, `/quota`, polling and the footer's quota segment (applies on `/reload`) |
 | `quotaRefreshSeconds` | `60` | Polling interval (5 to 3600) |
 
-Other changes made with `/rig` apply immediately: a new port drops the cached feed,
-and a new interval restarts polling.
+Changing the refresh interval with `/rig` restarts polling immediately.
+The old `quotaPort` setting has been removed; remove any local override.
