@@ -10,7 +10,7 @@ Clone this repo to `~/pi-rig`, then run:
 ~/pi-rig/install
 ```
 
-It runs `npm ci` (Pi does not install dependencies for local-path packages), installs the pinned Pi version globally if a different one is present, and regenerates the Pi config described below. On a machine using [trsigg/.dotfiles](https://github.com/trsigg/.dotfiles), `~/dotfiles/install` runs this for you.
+It runs `npm ci` (Pi does not install dependencies for local-path packages), installs the pinned Pi version globally if a different one is present, and regenerates the Pi config described below. The [trsigg/.dotfiles](https://github.com/trsigg/.dotfiles) installer (`install` at the root of that checkout) runs this for you.
 
 The six opt-in extensions below are disabled by default. Enable them individually in `rig.json`; each extension's README lists its setting.
 
