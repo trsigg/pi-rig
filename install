@@ -1,0 +1,25 @@
+#!/usr/bin/env bash
+# Install pi-rig on this machine: its npm dependencies (Pi does not install
+# them for local-path packages), the Pi version the rig is tested against,
+# and the generated Pi config (scripts/install-config.mjs).
+set -euo pipefail
+
+cd "$(dirname "${BASH_SOURCE[0]}")"
+
+if ! command -v npm >/dev/null; then
+  echo "pi-rig: npm not found; install Node.js (for example with nvm) first." >&2
+  exit 1
+fi
+
+npm ci --no-audit --no-fund
+
+# Pinned, not latest: a newer Pi can break the rig's extensions until they
+# are updated. Upgrade by bumping this devDependency.
+version="$(node -p "require('./package.json').devDependencies['@earendil-works/pi-coding-agent']")"
+current="$(pi --version 2>/dev/null | tail -n 1 || true)"
+if [[ "$current" != "$version" ]]; then
+  echo "pi-rig: installing Pi $version (found: ${current:-none})"
+  npm install --global --no-audit --no-fund "@earendil-works/pi-coding-agent@$version"
+fi
+
+node scripts/install-config.mjs

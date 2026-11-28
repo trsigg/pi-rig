@@ -4,9 +4,13 @@ Customized Pi extensions maintained as a lightweight monorepo. Every extension i
 
 ## Install
 
+Clone this repo to `~/pi-rig`, then run:
+
 ```sh
-pi install /path/to/pi-rig
+~/pi-rig/install
 ```
+
+It runs `npm ci` (Pi does not install dependencies for local-path packages), installs the pinned Pi version globally if a different one is present, and regenerates the Pi config described below. On a machine using [trsigg/.dotfiles](https://github.com/trsigg/.dotfiles), `~/dotfiles/install` runs this for you.
 
 The six opt-in extensions below are disabled by default. Enable them individually in `rig.json`; each extension's README lists its setting.
 
