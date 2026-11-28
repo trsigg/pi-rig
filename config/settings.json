@@ -19,5 +19,7 @@
   },
   "tuiMode": "fullscreen",
   "defaultThinkingLevel": "medium",
+  "defaultProvider": "anthropic",
+  "defaultModel": "claude-opus-5-5",
   "cacheWarming": "idle"
 }

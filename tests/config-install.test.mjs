@@ -38,7 +38,7 @@ test("portable files contain only the intended shared defaults", () => {
   assert.deepEqual(settings, {
     packages: ["~/pi-rig", "npm:pi-vim", "npm:pi-btw", "npm:pi-sticky-header", "npm:claude-code-pi"],
     theme: "dark", compaction: { enabled: true, reserveTokens: 50000 }, steeringMode: "all", followUpMode: "all",
-    transport: "auto", markdown: { mermaid: "streaming" }, tuiMode: "fullscreen", defaultThinkingLevel: "medium", cacheWarming: "idle",
+    transport: "auto", markdown: { mermaid: "streaming" }, tuiMode: "fullscreen", defaultThinkingLevel: "medium", defaultProvider: "anthropic", defaultModel: "claude-opus-5-5", cacheWarming: "idle",
   });
   assert.deepEqual(read(join(root, "config/rig.json")), {
     jobs: { maxWaitSeconds: 300 }, ...Object.fromEntries(["catchup", "narration", "prompt-stash", "paste-expand", "tree-compact"].map((key) => [key, { enabled: true }])),
