@@ -7,6 +7,20 @@ import { panel } from "./panel.ts";
 const theme = { fg: (_role, text) => text, bg: (_role, text) => text, bold: (text) => text };
 const questions = [{ question: "Which?", header: "Choice", options: [{ label: "A" }, { label: "B" }] }];
 
+test("a large paste in free text returns its content, not the paste marker", () => {
+  const tui = { children: [], requestRender() {}, terminal: { rows: 24 } };
+  const outcomes = [];
+  const free = [{ question: "Paste?", header: "Paste" }];
+  const component = panel(tui, free, theme, () => {}, (outcome) => outcomes.push(outcome));
+  const lines = Array.from({ length: 12 }, (_, i) => `line ${i + 1}`);
+  component.handleInput("typed ");
+  component.handleInput(`\x1b[200~${lines.join("\n")}\x1b[201~`);
+  assert.ok(component.render(100).some((line) => line.includes("[paste #1 +12 lines]")), "shown collapsed");
+  component.handleInput("\r"); // a single question submits on Enter
+  assert.equal(outcomes.length, 1);
+  assert.equal(outcomes[0].answers[0].text, `typed ${lines.join(" ")}`);
+});
+
 test("injected interrupt binding leaves Escape to the modal text editor", () => {
   const made = [];
   class ModalEditor extends Editor {

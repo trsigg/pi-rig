@@ -64,14 +64,16 @@ export function panel(tui: TUI, questions: Question[], theme: Theme, render: () 
   let row = n + 1; // review cursor: 0..n-1 answers, n note, n+1 submit; review opens on Submit
 
   const opts = (i: number) => questions[i].options ?? [];
-  const text = (i: number) => oneLine(state[i].editor.getText());
+  // Expanded: a large paste shows as a `[paste #1 +N lines]` marker until read this way.
+  const value = (editor: Field) => oneLine(editor.getExpandedText?.() ?? editor.getText());
+  const text = (i: number) => value(state[i].editor);
   const answer = (i: number): Answer | null => {
     if (!questions[i].multiSelect) return state[i].chosen;
     const labels = opts(i).filter((_, k) => state[i].picked.has(k)).map((o) => o.label);
     return labels.length || text(i) ? { labels, ...(text(i) ? { text: text(i) } : {}) } : null;
   };
   const finish = () => {
-    const t = oneLine(note.getText());
+    const t = value(note);
     done({ cancelled: false, answers: questions.map((_, i) => answer(i)), ...(t ? { note: t } : {}) });
   };
   const go = (to: number) => {
